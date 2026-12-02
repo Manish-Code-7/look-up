@@ -178,11 +178,10 @@ const CONFIG = {
   photoThreshold: 0.07,                   // brightness of the darkest parts (hair, eyes)
   photoInvert: false,                     // set true if the face comes out as a "negative"
   message: "Wishing you a very happy birthday and a long, healthy life ahead.\nMay the year ahead bring you peace, good health and lots of joy, and may all your dreams come true.\nHave a wonderful day.",
-  // Soft outlines traced from her photo (face detection): base of the nose and the lips.
-  lines: [
-    { b: 0.52, c: false, p: [[0.4291,0.5415],[0.4383,0.5851],[0.4720,0.5828],[0.5064,0.5840],[0.5394,0.5705],[0.5738,0.5609]] },
-    { b: 0.62, c: true, p: [[0.4355,0.6387],[0.4627,0.6247],[0.4922,0.6154],[0.5204,0.6143],[0.5475,0.6064],[0.5843,0.6042],[0.6219,0.6067],[0.6556,0.6140],[0.6331,0.6502],[0.5935,0.6778],[0.5457,0.6924],[0.4980,0.6955],[0.4504,0.6828],[0.4144,0.6567]] },
-  ],
+  // Her face outline (face detection). Dark areas inside it (eyes, mouth) stay dark;
+  // dark areas outside it (her hair) glow softly so the hair shows.
+  face: [[0.7392,0.4007],[0.7574,0.4569],[0.7686,0.5143],[0.7750,0.5730],[0.7676,0.6314],[0.7395,0.6851],[0.6967,0.7317],[0.6423,0.7696],[0.5748,0.7923],[0.5057,0.7923],[0.4411,0.7727],[0.3823,0.7435],[0.3329,0.7044],[0.2986,0.6570],[0.2730,0.6059],[0.2532,0.5528],[0.2404,0.4993]],
+  hairGlow: 0.26,
   from: "Manish",
   unlockAt: "2026-12-04T00:00:00+05:30",  // midnight, India time
   music: "music.mp3",                     // optional: drop an mp3 here with this name
@@ -350,6 +349,15 @@ function portraitSampler(box) {
   const lo = vals[Math.floor(vals.length * 0.03)] ?? 0;
   const hi = vals[Math.floor(vals.length * 0.95)] ?? 1;
   const floor = CONFIG.photoThreshold;
+  const poly = (CONFIG.face || []).map(([u, v]) => [box.x + u * box.w, box.y + v * box.h]);
+  const inFace = (x, y) => {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i], [xj, yj] = poly[j];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  };
   return (px, py) => {
     const ix = (px - box.x) | 0, iy = (py - box.y) | 0;
     if (ix < 1 || iy < 1 || ix >= w - 1 || iy >= h - 1) return 0;
@@ -360,7 +368,8 @@ function portraitSampler(box) {
     if (CONFIG.photoInvert) n = 1 - n;
     const fade = 1 - smooth(0.82, 1.0, iy / h);
     if (fade <= 0.05) return 0;
-    return n < 0.12 ? floor * fade : (0.3 + 0.7 * Math.pow(n, 0.6)) * (0.35 + 0.65 * fade);
+    if (n < 0.12) return (inFace(px, py) ? floor : CONFIG.hairGlow || floor) * fade;
+    return (0.3 + 0.7 * Math.pow(n, 0.6)) * (0.35 + 0.65 * fade);
   };
 }
 function flowerSampler(box) {
@@ -403,38 +412,6 @@ function flowerSampler(box) {
     return 0;
   };
 }
-/* Smooth a traced curve (Catmull-Rom) into evenly spaced points. */
-function curvePoints(pts, closed, gap) {
-  const P = closed ? [pts[pts.length - 1], ...pts, pts[0], pts[1]] : [pts[0], ...pts, pts[pts.length - 1]];
-  const dense = [];
-  for (let i = 1; i < P.length - 2; i++) {
-    const [p0, p1, p2, p3] = [P[i - 1], P[i], P[i + 1], P[i + 2]];
-    for (let k = 0; k < 12; k++) {
-      const t = k / 12, t2 = t * t, t3 = t2 * t;
-      dense.push([0, 1].map((j) => 0.5 * (2 * p1[j] + (-p0[j] + p2[j]) * t + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2 + (-p0[j] + 3 * p1[j] - 3 * p2[j] + p3[j]) * t3)));
-    }
-  }
-  dense.push(closed ? P[1] : P[P.length - 2]);
-  const out = [dense[0]];
-  let acc = 0;
-  for (let i = 1; i < dense.length; i++) {
-    acc += Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]);
-    if (acc >= gap) { out.push(dense[i]); acc = 0; }
-  }
-  return out;
-}
-/* Portrait dots plus gentle traced lines; nearby dots step aside so the lines stay clean, not crowded. */
-function softPortrait(box, count) {
-  const pts = gridFit(box, portraitSampler(box), count);
-  const gap = Math.sqrt((box.w * box.h * 0.75) / Math.max(1, pts.length)) * 0.8;
-  const lines = [];
-  for (const f of CONFIG.lines || []) {
-    const raw = f.p.map(([u, v]) => [box.x + u * box.w, box.y + v * box.h]);
-    for (const [x, y] of curvePoints(raw, f.c, gap)) lines.push({ x, y, b: f.b, c: 'warm' });
-  }
-  const keep = pts.filter((p) => !lines.some((l) => Math.hypot(l.x - p.x, l.y - p.y) < gap * 0.6));
-  return keep.concat(lines);
-}
 const tint = (pts, c) => { pts.forEach((p) => { if (!p.c) p.c = c; }); return pts; };
 
 /* ── scenes ── */
@@ -472,7 +449,7 @@ const scenes = {
     const pbox = fitBox({ x: a.x, y: a.y, w: a.w, h: a.h - nameH - 8 }, 0.8);
     const nbox = { x: a.x, y: pbox.y + pbox.h + 8, w: a.w, h: nameH };
     const name = CONFIG.name.toUpperCase();
-    const pp = tint(softPortrait(pbox, N * 0.86), 'warm');
+    const pp = tint(gridFit(pbox, portraitSampler(pbox), N * 0.86), 'warm');
     const np = tint(gridFit(nbox, textSampler([name], nbox, 500, 0.12), N * 0.12), 'gold');
     return { pts: pp.concat(np), breathe: true, glow: 3.7 };
   },
@@ -495,7 +472,7 @@ const scenes = {
     else box = { x: W * 0.06, y: H * 0.04, w: W * 0.88, h: Math.max(80, card.top - H * 0.04 - 14) };
     if (!img) return { pts: gridFit(box, flowerSampler(box), N * 0.7), breathe: true };
     const pb = fitBox(box, 0.8);
-    return { pts: tint(softPortrait(pb, N * 0.92), 'warm'), breathe: true, glow: 3.7 };
+    return { pts: tint(gridFit(pb, portraitSampler(pb), N * 0.92), 'warm'), breathe: true, glow: 3.7 };
   },
   digit(n) {
     const a = area();
