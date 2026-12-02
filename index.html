@@ -175,9 +175,9 @@ const CONFIG = {
   photo: "photo.png",                     // cut-out photo (transparent background)
   photoFocus: { x: 0.5, y: 0.5 },        // where her face sits in the photo (0–1)
   photoZoom: 1.0,                         // >1 crops tighter on the face
-  photoThreshold: 0.12,                   // brightness of the darkest parts (hair, eyes)
+  photoThreshold: 0.07,                   // brightness of the darkest parts (hair, eyes)
   photoInvert: false,                     // set true if the face comes out as a "negative"
-  message: "Another trip around the sun, and the sky had to know about it.\nThank you for being exactly who you are. Here's to your best year yet.",
+  message: "You have a long, beautiful life ahead of you.\nMay it be filled with joy, may every one of your dreams come true, and may you always stay this happy.",
   from: "Manish",
   unlockAt: "2026-12-04T00:00:00+05:30",  // midnight, India time
   music: "music.mp3",                     // optional: drop an mp3 here with this name
@@ -291,8 +291,9 @@ function gridFit(box, sample, count, hex = true) {
     for (let y = box.y + rowH / 2; y < box.y + box.h; y += rowH, row++) {
       const off = hex && row % 2 ? s / 2 : 0;
       for (let x = box.x + s / 2 + off; x < box.x + box.w; x += s) {
-        const b = sample(x, y);
-        if (b > 0) { n++; if (out) out.push({ x, y, b }); }
+        const r = sample(x, y);
+        const b = typeof r === 'number' ? r : r.b;
+        if (b > 0) { n++; if (out) out.push(typeof r === 'number' ? { x, y, b } : { x, y, b, c: r.c, d: r.d }); }
       }
     }
     return n;
@@ -342,7 +343,7 @@ function portraitSampler(box) {
   }
   vals.sort((a, b) => a - b);
   const lo = vals[Math.floor(vals.length * 0.03)] ?? 0;
-  const hi = vals[Math.floor(vals.length * 0.985)] ?? 1;
+  const hi = vals[Math.floor(vals.length * 0.95)] ?? 1;
   const floor = CONFIG.photoThreshold;
   return (px, py) => {
     const ix = (px - box.x) | 0, iy = (py - box.y) | 0;
@@ -352,21 +353,52 @@ function portraitSampler(box) {
     if (sa / 9 < 0.5) return 0;
     let n = clamp((sl / 9 - lo) / Math.max(0.05, hi - lo), 0, 1);
     if (CONFIG.photoInvert) n = 1 - n;
-    n = n * n * (3 - 2 * n);
     const fade = 1 - smooth(0.82, 1.0, iy / h);
     if (fade <= 0.05) return 0;
-    return (floor + (1 - floor) * Math.pow(n, 0.85)) * (0.35 + 0.65 * fade);
+    return n < 0.12 ? floor * fade : (0.3 + 0.7 * Math.pow(n, 0.6)) * (0.35 + 0.65 * fade);
   };
 }
-function heartSampler(box) {
-  const cx = box.x + box.w / 2, cy = box.y + box.h / 2, sc = Math.min(box.w, box.h) / 2.5;
+function flowerSampler(box) {
+  const u = Math.min(box.w, box.h * 0.85);
+  const ox = box.x + (box.w - u) / 2, oy = box.y + (box.h - u / 0.85) / 2;
+  const P = (fx, fy) => [ox + fx * u, oy + fy * u];
+  const tie = P(0.5, 1.08);
+  const blooms = [
+    { c: P(0.5, 0.3), R: u * 0.19, k: 6, col: 'pink', rot: 0.2 },
+    { c: P(0.22, 0.5), R: u * 0.15, k: 5, col: 'gold', rot: 0.9 },
+    { c: P(0.78, 0.5), R: u * 0.15, k: 8, col: 'violet', rot: 0.4 },
+  ];
+  const leaves = [
+    { c: P(0.36, 0.86), rx: u * 0.09, ry: u * 0.035, a: -0.6 },
+    { c: P(0.64, 0.86), rx: u * 0.09, ry: u * 0.035, a: 0.6 },
+  ];
+  const segDist = (px, py, ax, ay, bx, by) => {
+    const vx = bx - ax, vy = by - ay;
+    const t = clamp(((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy), 0, 1);
+    return Math.hypot(px - ax - vx * t, py - ay - vy * t);
+  };
   return (px, py) => {
-    const x = (px - cx) / sc, y = -(py - cy) / sc + 0.15;
-    const f = Math.pow(x * x + y * y - 1, 3) - x * x * y * y * y;
-    return f <= 0 ? (f > -0.06 ? 1 : 0.55) : 0;
+    for (const f of blooms) {
+      const dx = px - f.c[0], dy = py - f.c[1], r = Math.hypot(dx, dy);
+      if (r > f.R) continue;
+      const th = Math.atan2(dy, dx) + f.rot;
+      if (r < f.R * 0.24) return { b: 1, c: 'gold', d: (r / f.R) * 900 };
+      const edge = f.R * (0.42 + 0.58 * Math.abs(Math.cos((f.k / 2) * th)));
+      if (r <= edge) return { b: 0.5 + 0.5 * (r / f.R), c: f.col, d: (r / f.R) * 1500 };
+    }
+    for (const l of leaves) {
+      const dx = px - l.c[0], dy = py - l.c[1];
+      const x = dx * Math.cos(l.a) + dy * Math.sin(l.a), y = -dx * Math.sin(l.a) + dy * Math.cos(l.a);
+      if ((x * x) / (l.rx * l.rx) + (y * y) / (l.ry * l.ry) <= 1) return { b: 0.55, c: 'lime', d: 300 };
+    }
+    for (const f of blooms) {
+      if (py < f.c[1] + f.R * 0.6) continue;
+      if (segDist(px, py, f.c[0], f.c[1], tie[0], tie[1]) < u * 0.012) return { b: 0.5, c: 'lime', d: 200 };
+    }
+    return 0;
   };
 }
-const tint = (pts, c) => { pts.forEach((p) => (p.c = c)); return pts; };
+const tint = (pts, c) => { pts.forEach((p) => { if (!p.c) p.c = c; }); return pts; };
 
 /* ── scenes ── */
 const scenes = {
@@ -399,40 +431,34 @@ const scenes = {
   portrait() {
     const a = area();
     const nameH = a.h * 0.13;
-    if (!img) return scenes.nameHeart();
+    if (!img) return scenes.nameFlowers();
     const pbox = fitBox({ x: a.x, y: a.y, w: a.w, h: a.h - nameH - 8 }, 0.8);
     const nbox = { x: a.x, y: pbox.y + pbox.h + 8, w: a.w, h: nameH };
     const name = CONFIG.name.toUpperCase();
-    const pp = tint(gridFit(pbox, portraitSampler(pbox), N * 0.83), 'warm');
-    const np = tint(gridFit(nbox, textSampler([name], nbox, 500, 0.12), N * 0.15), 'gold');
-    return { pts: pp.concat(np), breathe: true };
+    const pp = tint(gridFit(pbox, portraitSampler(pbox), N * 0.86), 'warm');
+    const np = tint(gridFit(nbox, textSampler([name], nbox, 500, 0.12), N * 0.12), 'gold');
+    return { pts: pp.concat(np), breathe: true, glow: 3.7 };
   },
-  nameHeart() {
+  nameFlowers() {
     const a = area();
-    const hbox = fitBox({ x: a.x, y: a.y, w: a.w, h: a.h * 0.62 }, 1);
-    const nbox = { x: a.x, y: a.y + a.h * 0.66, w: a.w, h: a.h * 0.2 };
-    const hp = tint(gridFit(hbox, heartSampler(hbox), N * 0.55), 'pink');
-    const np = tint(gridFit(nbox, textSampler([CONFIG.name.toUpperCase()], nbox, 500, 0.1), N * 0.35), 'gold');
-    return { pts: hp.concat(np), pulse: { cx: hbox.x + hbox.w / 2, cy: hbox.y + hbox.h / 2, upto: hp.length } };
+    const fbox = { x: a.x, y: a.y, w: a.w, h: a.h * 0.64 };
+    const nbox = { x: a.x, y: a.y + a.h * 0.68, w: a.w, h: a.h * 0.18 };
+    const fp = gridFit(fbox, flowerSampler(fbox), N * 0.6);
+    const np = tint(gridFit(nbox, textSampler([CONFIG.name.toUpperCase()], nbox, 500, 0.1), N * 0.3), 'gold');
+    return { pts: fp.concat(np), breathe: true };
   },
-  heart() {
+  flowers() {
     const a = area();
-    const box = fitBox(a, 1.05);
-    const pts = tint(gridFit(box, heartSampler(box), N * 0.85), 'pink');
-    return { pts, pulse: { cx: box.x + box.w / 2, cy: box.y + box.h / 2, upto: pts.length } };
+    return { pts: gridFit(a, flowerSampler(a), N * 0.85), breathe: true };
   },
   finale() {
     const card = $('#card').getBoundingClientRect();
     let box;
     if (W >= 900) box = { x: W * 0.05, y: H * 0.08, w: card.left - W * 0.1, h: H * 0.74 };
     else box = { x: W * 0.06, y: H * 0.04, w: W * 0.88, h: Math.max(80, card.top - H * 0.04 - 14) };
-    if (!img) {
-      const hb = fitBox(box, 1);
-      const pts = tint(gridFit(hb, heartSampler(hb), N * 0.7), 'pink');
-      return { pts, pulse: { cx: hb.x + hb.w / 2, cy: hb.y + hb.h / 2, upto: pts.length } };
-    }
+    if (!img) return { pts: gridFit(box, flowerSampler(box), N * 0.7), breathe: true };
     const pb = fitBox(box, 0.8);
-    return { pts: tint(gridFit(pb, portraitSampler(pb), N * 0.92), 'warm'), breathe: true };
+    return { pts: tint(gridFit(pb, portraitSampler(pb), N * 0.92), 'warm'), breathe: true, glow: 3.7 };
   },
   digit(n) {
     const a = area();
@@ -480,7 +506,7 @@ function setScene(builder, stagger = 900) {
     used[pi] = 1;
     p.bx = t.x; p.by = t.y; p.tb = t.b; p.c = t.c || 'warm'; p.u = t.u || null;
     p.pulse = pulseSet ? pulseSet.has(t) : false;
-    p.active = true; p.delay = now + Math.random() * stagger;
+    p.active = true; p.delay = now + (t.d !== undefined ? t.d : Math.random() * stagger);
     if (SNAP) { p.x = t.x; p.y = t.y; p.b = t.b; p.delay = 0; }
   }
   for (let i = 0; i < N; i++) if (!used[i]) {
@@ -568,6 +594,7 @@ function frame(now) {
   const pulse = sc.pulse ? 1 + 0.06 * Math.pow(Math.max(0, Math.sin(now * 0.0032)), 8) + 0.03 * Math.pow(Math.max(0, Math.sin(now * 0.0032 - 0.55)), 8) : 1;
   const breathe = sc.breathe ? 1 + 0.006 * Math.sin(now * 0.0011) : 1;
   const wob = sc.wob || 0.9;
+  const glow = sc.glow || 4.6;
   const t = now * 0.001;
 
   ctx.globalCompositeOperation = 'lighter';
@@ -598,7 +625,7 @@ function frame(now) {
     p.b += (p.tb - p.b) * 0.05 * f;
     const a = p.b * (0.82 + 0.18 * Math.sin(t * 3 * p.tw + p.ph));
     if (a < 0.02) continue;
-    const s = (1.5 + 2.4 * p.b) * dotScale * 4.6;
+    const s = (1.5 + 2.4 * p.b) * dotScale * glow;
     ctx.globalAlpha = Math.min(1, a);
     ctx.drawImage(sprites[p.c], p.x - s / 2, p.y - s / 2, s, s);
   }
@@ -616,7 +643,7 @@ const SHOW = [
   { at: 0,     run: () => { setScene(scenes.sphere, 1600); fwRate = 0; } },
   { at: 6500,  run: () => { setScene(scenes.birthday, 1000); fwRate = 0.7; fwSides = false; rocket(false); rocket(false); } },
   { at: 13000, run: () => { setScene(scenes.portrait, 1300); fwRate = 0.9; fwSides = true; } },
-  { at: 24000, run: () => { setScene(scenes.heart, 1000); fwRate = 1.5; fwSides = false; } },
+  { at: 24000, run: () => { setScene(scenes.flowers, 1000); fwRate = 1.1; fwSides = true; } },
   { at: 29500, run: () => { showCard(); setScene(scenes.finale, 1400); fwRate = 0.35; fwSides = true; } },
 ];
 function tickShow(now) {
@@ -700,7 +727,7 @@ window.addEventListener('resize', () => {
 
 async function boot() {
   resize();
-  N = W < 700 ? 2100 : 3000;
+  N = W < 700 ? 2600 : 3600;
   initParticles();
   fillCard();
   const loadImg = new Promise((res) => {
