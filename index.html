@@ -176,7 +176,13 @@ const CONFIG = {
   photoFocus: { x: 0.5, y: 0.5 },        // where her face sits in the photo (0–1)
   photoZoom: 1.0,                         // >1 crops tighter on the face
   photoThreshold: 0.07,                   // brightness of the darkest parts (hair, eyes)
-  eyes: [{ x: 0.361, y: 0.397 }, { x: 0.585, y: 0.358 }], // her pupils in the photo (0–1), for the eye sparkle
+  // Traced from her photo (face detection): each curve becomes a bright line of drones.
+  features: [
+    { n: "jaw", c: false, b: 0.6, p: [[0.7005,0.3434],[0.7165,0.3875],[0.7264,0.4327],[0.7320,0.4788],[0.7255,0.5247],[0.7008,0.5668],[0.6631,0.6035],[0.6152,0.6333],[0.5559,0.6511],[0.4950,0.6511],[0.4381,0.6357],[0.3864,0.6127],[0.3430,0.5821],[0.3128,0.5448],[0.2902,0.5046],[0.2728,0.4629],[0.2616,0.4209]] },
+    { n: "leftEyeUpper", c: false, b: 0.65, p: [[0.3147,0.4077],[0.3371,0.3894],[0.3796,0.3870],[0.4071,0.4004]] },
+    { n: "rightEyeUpper", c: false, b: 0.65, p: [[0.6241,0.3549],[0.5939,0.3447],[0.5525,0.3568],[0.5321,0.3784]] },
+    { n: "lips", c: true, b: 0.55, p: [[0.4332,0.5304],[0.4571,0.5194],[0.4831,0.5121],[0.5080,0.5112],[0.5318,0.5050],[0.5642,0.5033],[0.5973,0.5053],[0.6269,0.5110],[0.6071,0.5395],[0.5722,0.5611],[0.5302,0.5726],[0.4882,0.5750],[0.4463,0.5651],[0.4147,0.5445]] }
+  ],
   photoInvert: false,                     // set true if the face comes out as a "negative"
   message: "You have a long, beautiful life ahead of you.\nMay it be filled with joy, may every one of your dreams come true, and may you always stay this happy.",
   from: "Manish",
@@ -346,7 +352,11 @@ function portraitSampler(box) {
   const lo = vals[Math.floor(vals.length * 0.03)] ?? 0;
   const hi = vals[Math.floor(vals.length * 0.95)] ?? 1;
   const floor = CONFIG.photoThreshold;
-  return (px, py) => {
+  const alpha = (px, py) => {
+    const ix = (px - box.x) | 0, iy = (py - box.y) | 0;
+    return ix < 0 || iy < 0 || ix >= w || iy >= h ? 0 : A[iy * w + ix];
+  };
+  const fn = (px, py) => {
     const ix = (px - box.x) | 0, iy = (py - box.y) | 0;
     if (ix < 1 || iy < 1 || ix >= w - 1 || iy >= h - 1) return 0;
     let sl = 0, sa = 0;
@@ -358,6 +368,72 @@ function portraitSampler(box) {
     if (fade <= 0.05) return 0;
     return n < 0.12 ? floor * fade : (0.3 + 0.7 * Math.pow(n, 0.6)) * (0.35 + 0.65 * fade);
   };
+  fn.alpha = alpha;
+  return fn;
+}
+
+/* Smooth a traced curve (Catmull-Rom) and drop a drone every `gap` px along it. */
+function curvePoints(pts, closed, gap) {
+  const P = closed ? [pts[pts.length - 1], ...pts, pts[0], pts[1]] : [pts[0], ...pts, pts[pts.length - 1]];
+  const dense = [];
+  for (let i = 1; i < P.length - 2; i++) {
+    const [p0, p1, p2, p3] = [P[i - 1], P[i], P[i + 1], P[i + 2]];
+    for (let k = 0; k < 12; k++) {
+      const t = k / 12, t2 = t * t, t3 = t2 * t;
+      dense.push([0, 1].map((j) => 0.5 * (2 * p1[j] + (-p0[j] + p2[j]) * t + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2 + (-p0[j] + 3 * p1[j] - 3 * p2[j] + p3[j]) * t3)));
+    }
+  }
+  dense.push(closed ? P[1] : P[P.length - 2]);
+  const out = [dense[0]];
+  let acc = 0;
+  for (let i = 1; i < dense.length; i++) {
+    acc += Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]);
+    if (acc >= gap) { out.push(dense[i]); acc = 0; }
+  }
+  return out;
+}
+
+/* Portrait = bright outline drones (features + silhouette) over soft, dimmer shading. */
+function portraitPoints(box, budget) {
+  const sampler = portraitSampler(box);
+  const gap = Math.max(3, box.w * 0.012);
+  const lines = [];
+  const cell = new Map();
+  const key = (x, y) => `${Math.floor(x / gap)},${Math.floor(y / gap)}`;
+  const near = (x, y, r) => {
+    const gx = Math.floor(x / gap), gy = Math.floor(y / gap), rr = Math.ceil(r / gap);
+    for (let dx = -rr; dx <= rr; dx++) for (let dy = -rr; dy <= rr; dy++) {
+      const c = cell.get(`${gx + dx},${gy + dy}`);
+      if (c) for (const q of c) if (Math.hypot(q.x - x, q.y - y) < r) return true;
+    }
+    return false;
+  };
+  const add = (x, y, b, minD) => {
+    if (minD && near(x, y, minD)) return;
+    const p = { x, y, b, c: 'warm' };
+    lines.push(p);
+    const k = key(x, y);
+    if (!cell.has(k)) cell.set(k, []);
+    cell.get(k).push(p);
+  };
+  for (const f of CONFIG.features || []) {
+    const pts = f.p.map(([u, v]) => [box.x + u * box.w, box.y + v * box.h]);
+    for (const [x, y] of curvePoints(pts, f.c, gap)) add(x, y, f.b ?? 1);
+  }
+  const step = Math.max(1, gap / 3);
+  for (let y = box.y + 2; y < box.y + box.h * 0.9; y += step) {
+    for (let x = box.x + 2; x < box.x + box.w - 2; x += step) {
+      if (sampler.alpha(x, y) < 0.5) continue;
+      const edge = sampler.alpha(x - 2, y) < 0.5 || sampler.alpha(x + 2, y) < 0.5 || sampler.alpha(x, y - 2) < 0.5 || sampler.alpha(x, y + 2) < 0.5;
+      if (edge) add(x, y, 0.7, gap * 0.95);
+    }
+  }
+  const fill = (px, py) => {
+    const b = sampler(px, py);
+    if (b <= 0 || near(px, py, gap * 0.75)) return 0;
+    return b;
+  };
+  return lines.concat(gridFit(box, fill, Math.max(0, budget - lines.length)));
 }
 function flowerSampler(box) {
   const u = Math.min(box.w, box.h * 0.85);
@@ -399,15 +475,6 @@ function flowerSampler(box) {
     return 0;
   };
 }
-function sparkles(box) {
-  const out = [], r = Math.max(1.5, box.w * 0.006);
-  for (const e of CONFIG.eyes || []) {
-    const ex = box.x + e.x * box.w, ey = box.y + e.y * box.h;
-    out.push({ x: ex - r, y: ey - r, b: 1, c: 'ice', sp: 1 });
-    out.push({ x: ex + r * 0.8, y: ey + r * 0.6, b: 0.55, c: 'ice', sp: 1 });
-  }
-  return out;
-}
 const tint = (pts, c) => { pts.forEach((p) => { if (!p.c) p.c = c; }); return pts; };
 
 /* ── scenes ── */
@@ -445,7 +512,7 @@ const scenes = {
     const pbox = fitBox({ x: a.x, y: a.y, w: a.w, h: a.h - nameH - 8 }, img.width / img.height);
     const nbox = { x: a.x, y: pbox.y + pbox.h + 8, w: a.w, h: nameH };
     const name = CONFIG.name.toUpperCase();
-    const pp = tint(gridFit(pbox, portraitSampler(pbox), N * 0.86), 'warm').concat(sparkles(pbox));
+    const pp = tint(portraitPoints(pbox, N * 0.86), 'warm');
     const np = tint(gridFit(nbox, textSampler([name], nbox, 500, 0.12), N * 0.12), 'gold');
     return { pts: pp.concat(np), breathe: true, glow: 3.4 };
   },
@@ -468,7 +535,7 @@ const scenes = {
     else box = { x: W * 0.06, y: H * 0.04, w: W * 0.88, h: Math.max(80, card.top - H * 0.04 - 14) };
     if (!img) return { pts: gridFit(box, flowerSampler(box), N * 0.7), breathe: true };
     const pb = fitBox(box, img.width / img.height);
-    return { pts: tint(gridFit(pb, portraitSampler(pb), N * 0.92), 'warm').concat(sparkles(pb)), breathe: true, glow: 3.4 };
+    return { pts: tint(portraitPoints(pb, N * 0.92), 'warm'), breathe: true, glow: 3.4 };
   },
   digit(n) {
     const a = area();
@@ -514,14 +581,14 @@ function setScene(builder, stagger = 900) {
     const t = pts[order[i]], pi = pidx[Math.floor((i * N) / M)];
     const p = P[pi];
     used[pi] = 1;
-    p.bx = t.x; p.by = t.y; p.tb = t.b; p.c = t.c || 'warm'; p.u = t.u || null; p.sp = !!t.sp;
+    p.bx = t.x; p.by = t.y; p.tb = t.b; p.c = t.c || 'warm'; p.u = t.u || null;
     p.pulse = pulseSet ? pulseSet.has(t) : false;
     p.active = true; p.delay = now + (t.d !== undefined ? t.d : Math.random() * stagger);
     if (SNAP) { p.x = t.x; p.y = t.y; p.b = t.b; p.delay = 0; }
   }
   for (let i = 0; i < N; i++) if (!used[i]) {
     const p = P[i];
-    p.active = false; p.tb = 0; p.u = null; p.pulse = false; p.sp = false;
+    p.active = false; p.tb = 0; p.u = null; p.pulse = false;
     p.bx = p.x; p.by = p.y + 30; p.delay = now;
   }
 }
@@ -637,7 +704,6 @@ function frame(now) {
     let a = p.b * (0.82 + 0.18 * Math.sin(t * 3 * p.tw + p.ph));
     if (a < 0.02) continue;
     let s = (1.5 + 2.4 * p.b) * dotScale * glow;
-    if (p.sp) { const tw = 0.5 + 0.5 * Math.sin(t * 2.4 + p.ph); a = p.b * (0.55 + 0.45 * tw); s = dotScale * (13 + 9 * tw) * (p.b + 0.25); }
     ctx.globalAlpha = Math.min(1, a);
     ctx.drawImage(sprites[p.c], p.x - s / 2, p.y - s / 2, s, s);
   }
